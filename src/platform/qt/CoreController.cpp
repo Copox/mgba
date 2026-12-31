@@ -45,8 +45,8 @@ using namespace QGBA;
 
 CoreController::CoreController(mCore* core, QObject* parent)
 	: QObject(parent)
-	, m_loadStateFlags(SAVESTATE_SCREENSHOT | SAVESTATE_RTC)
-	, m_saveStateFlags(SAVESTATE_SCREENSHOT | SAVESTATE_SAVEDATA | SAVESTATE_CHEATS | SAVESTATE_RTC)
+	, m_loadStateFlags(SAVESTATE_SCREENSHOT | SAVESTATE_RTC | SAVESTATE_PATCHES)
+	, m_saveStateFlags(SAVESTATE_SCREENSHOT | SAVESTATE_SAVEDATA | SAVESTATE_CHEATS | SAVESTATE_RTC | SAVESTATE_PATCHES)
 {
 	m_threadContext.core = core;
 	m_threadContext.userData = this;
@@ -300,8 +300,23 @@ unsigned CoreController::videoScale() const {
 void CoreController::loadConfig(ConfigController* config) {
 	Interrupter interrupter(this);
 	m_config = config;
-	m_loadStateFlags = config->getOption("loadStateExtdata", m_loadStateFlags).toInt();
-	m_saveStateFlags = config->getOption("saveStateExtdata", m_saveStateFlags).toInt();
+	int loadStateFlags = config->getOption("loadStateExtdata", m_loadStateFlags).toInt();
+	int saveStateFlags = config->getOption("saveStateExtdata", m_saveStateFlags).toInt();
+	m_patchAutoload = config->getOption("patchAutoload", 1).toInt();
+	m_loadStatePatches = config->getOption("loadStatePatchIdentity", 1).toInt();
+	m_saveStatePatches = config->getOption("saveStatePatchIdentity", 1).toInt();
+	if (supportsSoftPatches() && m_loadStatePatches) {
+		loadStateFlags |= SAVESTATE_PATCHES;
+	} else {
+		loadStateFlags &= ~SAVESTATE_PATCHES;
+	}
+	if (supportsSoftPatches() && m_saveStatePatches) {
+		saveStateFlags |= SAVESTATE_PATCHES;
+	} else {
+		saveStateFlags &= ~SAVESTATE_PATCHES;
+	}
+	m_loadStateFlags = loadStateFlags;
+	m_saveStateFlags = saveStateFlags;
 	m_fastForwardRatio = config->getOption("fastForwardRatio", m_fastForwardRatio).toFloat();
 	m_fastForwardHeldRatio = config->getOption("fastForwardHeldRatio", m_fastForwardRatio).toFloat();
 	m_videoSync = config->getOption("videoSync", m_videoSync).toInt();
@@ -486,7 +501,7 @@ void CoreController::start() {
 
 	m_threadContext.core->setVideoBuffer(m_threadContext.core, reinterpret_cast<mColor*>(m_activeBuffer.data()), size.width());
 
-	if (!m_patched) {
+	if (!m_patched && m_patchAutoload) {
 		loadPatchListOnStart();
 	}
 	if (!mCoreThreadStart(&m_threadContext)) {
@@ -656,13 +671,62 @@ void CoreController::overrideMute(bool override) {
 	core->reloadConfigOption(core, NULL, NULL);
 }
 
+bool CoreController::confirmPatchStateLoad(enum mPatchStateCompatibility compatibility,
+	const struct mPatchStateIdentity& saved, const struct mPatchStateIdentity& current) {
+	QString message;
+	if (compatibility == mPATCH_STATE_DIFFERENT) {
+		message = tr("This save state was created with a different soft-patch environment.\n\n"
+			"Save state: %1, %2 patch(es)\nCurrent ROM: %3, %4 patch(es)\n\n"
+			"Loading it with the current patches may crash or behave incorrectly. "
+			"Restore the matching patch list in Soft Patches, restart the game, and then load the state.\n\n"
+			"Load anyway?")
+			.arg(QString::fromLatin1(mPatchChainFormatName(static_cast<enum mPatchChainFormat>(saved.format))))
+			.arg(saved.patchCount)
+			.arg(QString::fromLatin1(mPatchChainFormatName(static_cast<enum mPatchChainFormat>(current.format))))
+			.arg(current.patchCount);
+	} else {
+		message = tr("This save state does not contain a usable soft-patch identity, while the current ROM uses soft patches.\n\n"
+			"Compatibility cannot be confirmed. Loading it may crash or behave incorrectly.\n\n"
+			"Load anyway?");
+	}
+	return QMessageBox::question(this, tr("Soft-patch mismatch"), message,
+		QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
+
 void CoreController::loadState(int slot) {
 	if (slot > 0 && slot != m_stateSlot) {
 		m_stateSlot = slot;
 		m_backupSaveState.clear();
 	}
+	int flags = m_loadStateFlags;
+	if (flags & SAVESTATE_PATCHES) {
+		struct mPatchStateIdentity saved = {};
+		struct mPatchStateIdentity current = {};
+		enum mPatchStateCompatibility compatibility = mPATCH_STATE_UNKNOWN;
+		bool haveState = false;
+		{
+			Interrupter interrupter(this);
+			VFile* vf = mCoreGetState(m_threadContext.core, slot, false);
+			if (vf) {
+				haveState = true;
+				compatibility = mCoreCheckPatchState(m_threadContext.core, vf, &saved, &current);
+				vf->close(vf);
+			}
+		}
+		bool needsConfirmation = compatibility == mPATCH_STATE_DIFFERENT ||
+			compatibility == mPATCH_STATE_UNKNOWN ||
+			(compatibility == mPATCH_STATE_LEGACY && current.patchCount > 0);
+		if (haveState && needsConfirmation && !confirmPatchStateLoad(compatibility, saved, current)) {
+			return;
+		}
+		if (haveState && needsConfirmation) {
+			flags &= ~SAVESTATE_PATCHES;
+		}
+	}
 	m_crashSeen = false;
 	mCoreThreadClearCrashed(&m_threadContext);
+	int savedFlags = m_loadStateFlags;
+	m_loadStateFlags = flags;
 	mCoreThreadRunFunction(&m_threadContext, [](mCoreThread* context) {
 		CoreController* controller = static_cast<CoreController*>(context->userData);
 		if (!controller->m_backupLoadState.isOpen()) {
@@ -674,14 +738,39 @@ void CoreController::loadState(int slot) {
 			emit controller->stateLoaded();
 		}
 	});
+	m_loadStateFlags = savedFlags;
 }
 
 void CoreController::loadState(const QString& path, int flags) {
 	m_statePath = path;
 	int savedFlags = m_loadStateFlags;
-	if (flags != -1) {
-		m_loadStateFlags = flags;
+	int effectiveFlags = flags != -1 ? flags : m_loadStateFlags;
+	if (effectiveFlags & SAVESTATE_PATCHES) {
+		struct mPatchStateIdentity saved = {};
+		struct mPatchStateIdentity current = {};
+		enum mPatchStateCompatibility compatibility = mPATCH_STATE_UNKNOWN;
+		VFile* vf = nullptr;
+		{
+			Interrupter interrupter(this);
+			vf = VFileDevice::open(path, O_RDONLY);
+			if (vf) {
+				compatibility = mCoreCheckPatchState(m_threadContext.core, vf, &saved, &current);
+				vf->close(vf);
+			}
+		}
+		if (vf) {
+			bool needsConfirmation = compatibility == mPATCH_STATE_DIFFERENT ||
+				compatibility == mPATCH_STATE_UNKNOWN ||
+				(compatibility == mPATCH_STATE_LEGACY && current.patchCount > 0);
+			if (needsConfirmation && !confirmPatchStateLoad(compatibility, saved, current)) {
+				return;
+			}
+			if (needsConfirmation) {
+				effectiveFlags &= ~SAVESTATE_PATCHES;
+			}
+		}
 	}
+	m_loadStateFlags = effectiveFlags;
 	m_crashSeen = false;
 	mCoreThreadClearCrashed(&m_threadContext);
 	mCoreThreadRunFunction(&m_threadContext, [](mCoreThread* context) {
@@ -1061,8 +1150,6 @@ bool CoreController::loadPatchListOnStart() {
 		}
 		if (!applyPatchFilesInternal(data.format, paths, &error)) {
 			LOG(QT, ERROR) << tr("Could not apply saved soft patches: %1").arg(error);
-		} else {
-			m_suppressStateAutoload = true;
 		}
 		return true;
 	}
@@ -1090,8 +1177,6 @@ bool CoreController::loadPatchListOnStart() {
 		QString error;
 		if (!applyPatchFilesInternal(format, QStringList(patchPath), &error)) {
 			LOG(QT, ERROR) << tr("Could not apply automatic soft patch: %1").arg(error);
-		} else {
-			m_suppressStateAutoload = true;
 		}
 		return true;
 	}
