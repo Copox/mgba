@@ -120,6 +120,9 @@ struct GB {
 	void* patchOriginal;
 	size_t patchOriginalSize;
 	enum GBMemoryBankControllerType patchOriginalMbc;
+	uint32_t patchFormat;
+	uint32_t patchCount;
+	uint8_t patchChainSha1[mPATCH_CHAIN_SHA1_SIZE];
 	uint32_t sramSize;
 	int sramDirty;
 	uint32_t sramDirtAge;
