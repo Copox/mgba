@@ -9,11 +9,14 @@ if [ -z "$exe" ]; then
 	echo "Could not find the installed Qt executable" >&2
 	exit 1
 fi
+exe_name="$(basename "$exe")"
 runtime="$(dirname "$exe")"
 
 rm -rf package
 mkdir -p package
 cp -a "$runtime"/. package/
+rm -rf package/include package/lib
+find package -maxdepth 1 -type f -name '*.a' -delete
 
 if [ ! -f package/mgba-sdl.exe ]; then
 	echo "The SDL frontend was not installed" >&2
@@ -36,11 +39,22 @@ if find package -type f -iname '*.dll' -print -quit | grep -q .; then
 	exit 1
 fi
 
-file package/mgba.exe
+if [ ! -f "package/$exe_name" ]; then
+	echo "The Qt executable is missing from the assembled package" >&2
+	exit 1
+fi
+description="$(file -b "package/$exe_name")"
+echo "$description"
 if [ "$arch" = "win64" ]; then
-	file package/mgba.exe | grep -q 'PE32+ x86-64'
+	if ! grep -Eq 'PE32\+ executable.*x86-64' <<<"$description"; then
+		echo "Expected a 64-bit x86-64 executable" >&2
+		exit 1
+	fi
 else
-	file package/mgba.exe | grep -Eq 'PE32 executable.*Intel 80386|PE32 executable.*x86'
+	if ! grep -Eq 'PE32 executable.*(Intel 80386|x86)' <<<"$description"; then
+		echo "Expected a 32-bit x86 executable" >&2
+		exit 1
+	fi
 fi
 
 {
