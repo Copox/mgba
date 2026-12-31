@@ -119,6 +119,9 @@ static void GBInit(void* cpu, struct mCPUComponent* component) {
 	gb->patchOriginal = NULL;
 	gb->patchOriginalSize = 0;
 	gb->patchOriginalMbc = GB_MBC_AUTODETECT;
+	gb->patchFormat = 0;
+	gb->patchCount = 0;
+	memset(gb->patchChainSha1, 0, sizeof(gb->patchChainSha1));
 	gb->sramSize = 0;
 
 	memset(&gb->gbx, 0, sizeof(gb->gbx));
@@ -558,6 +561,9 @@ static void _GBPatchClear(struct GB* gb) {
 	gb->patchBaseSize = 0;
 	gb->patchOriginal = NULL;
 	gb->patchOriginalSize = 0;
+	gb->patchFormat = 0;
+	gb->patchCount = 0;
+	memset(gb->patchChainSha1, 0, sizeof(gb->patchChainSha1));
 	gb->patchSession = false;
 }
 
@@ -653,7 +659,13 @@ bool GBPatchApplyChain(struct GB* gb, enum mPatchChainFormat format,
 		return false;
 	}
 	if (!patchCount) {
-		return GBPatchRestore(gb);
+		if (!GBPatchRestore(gb)) {
+			return false;
+		}
+		gb->patchFormat = 0;
+		gb->patchCount = 0;
+		memset(gb->patchChainSha1, 0, sizeof(gb->patchChainSha1));
+		return true;
 	}
 	if (!mPatchChainBuild(gb->patchBase, gb->patchBaseSize, format, patches, patchCount, GB_SIZE_CART_MAX, result)) {
 		return false;
@@ -664,6 +676,11 @@ bool GBPatchApplyChain(struct GB* gb, enum mPatchChainFormat format,
 		result->error = mPATCH_CHAIN_OUT_OF_MEMORY;
 		return false;
 	}
+	uint8_t chainSha1[mPATCH_CHAIN_SHA1_SIZE];
+	mPatchChainDigest(format, patches, patchCount, chainSha1);
+	gb->patchFormat = format;
+	gb->patchCount = patchCount;
+	memcpy(gb->patchChainSha1, chainSha1, sizeof(chainSha1));
 	mPatchChainResultDeinit(result);
 	return true;
 }
