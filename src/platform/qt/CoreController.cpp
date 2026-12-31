@@ -11,11 +11,15 @@
 #include "MemoryAccessLogController.h"
 #include "MultiplayerController.h"
 #include "Override.h"
+#include "PatchListStore.h"
 
 #include <QAbstractButton>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QMutexLocker>
+#include <QVector>
 
 #include <mgba/core/serialize.h>
 #include <mgba/core/version.h>
@@ -57,7 +61,7 @@ CoreController::CoreController(mCore* core, QObject* parent)
 #endif
 
 	m_resetActions.append([this]() {
-		if (m_autoload) {
+		if (m_autoload && !m_suppressStateAutoload) {
 			mCoreLoadState(m_threadContext.core, 0, m_loadStateFlags);
 		}
 	});
@@ -97,6 +101,7 @@ CoreController::CoreController(mCore* core, QObject* parent)
 		}
 
 		controller->m_resetActions.clear();
+		controller->m_suppressStateAutoload = false;
 		controller->m_frameCounter = -1;
 
 		if (!controller->m_hwaccel) {
@@ -294,6 +299,7 @@ unsigned CoreController::videoScale() const {
 
 void CoreController::loadConfig(ConfigController* config) {
 	Interrupter interrupter(this);
+	m_config = config;
 	m_loadStateFlags = config->getOption("loadStateExtdata", m_loadStateFlags).toInt();
 	m_saveStateFlags = config->getOption("saveStateExtdata", m_saveStateFlags).toInt();
 	m_fastForwardRatio = config->getOption("fastForwardRatio", m_fastForwardRatio).toFloat();
@@ -481,7 +487,7 @@ void CoreController::start() {
 	m_threadContext.core->setVideoBuffer(m_threadContext.core, reinterpret_cast<mColor*>(m_activeBuffer.data()), size.width());
 
 	if (!m_patched) {
-		mCoreAutoloadPatch(m_threadContext.core);
+		loadPatchListOnStart();
 	}
 	if (!mCoreThreadStart(&m_threadContext)) {
 		emit failed();
@@ -867,18 +873,229 @@ void CoreController::loadSave(VFile* vf, bool temporary, const QString& path) {
 }
 
 void CoreController::loadPatch(const QString& patchPath) {
-	Interrupter interrupter(this);
-	VFile* patch = VFileDevice::open(patchPath, O_RDONLY);
-	if (patch) {
-		m_threadContext.core->loadPatch(m_threadContext.core, patch);
-		m_patched = true;
-		patch->close(patch);
-		updateROMInfo();
+	QFile file(patchPath);
+	if (!file.open(QIODevice::ReadOnly)) {
+		LOG(QT, ERROR) << tr("Failed to open patch file: %1").arg(patchPath);
+		return;
 	}
-	if (mCoreThreadHasStarted(&m_threadContext)) {
-		interrupter.resume();
-		reset();
+	QByteArray data = file.readAll();
+	enum mPatchChainFormat format = mPatchChainIdentify(data.constData(), data.size());
+	QString error;
+	if (format != mPATCH_CHAIN_IPS && format != mPATCH_CHAIN_UPS && format != mPATCH_CHAIN_BPS) {
+		LOG(QT, ERROR) << tr("Unsupported patch format: %1").arg(patchPath);
+		return;
 	}
+	if (!applyPatchFiles(format, QStringList(patchPath), &error)) {
+		LOG(QT, ERROR) << tr("Failed to apply patch: %1").arg(error);
+	}
+}
+
+bool CoreController::supportsSoftPatches() const {
+	switch (platform()) {
+#ifdef M_CORE_GBA
+	case mPLATFORM_GBA:
+		return true;
+#endif
+#ifdef M_CORE_GB
+	case mPLATFORM_GB:
+		return true;
+#endif
+	default:
+		return false;
+	}
+}
+
+QByteArray CoreController::patchOriginalRom() const {
+	CoreController* self = const_cast<CoreController*>(this);
+	Interrupter interrupter(self);
+	const void* data = nullptr;
+	size_t size = 0;
+	bool ok = false;
+	switch (self->platform()) {
+#ifdef M_CORE_GBA
+	case mPLATFORM_GBA:
+		ok = GBAPatchOriginalData(static_cast<GBA*>(self->m_threadContext.core->board), &data, &size);
+		break;
+#endif
+#ifdef M_CORE_GB
+	case mPLATFORM_GB:
+		ok = GBPatchOriginalData(static_cast<GB*>(self->m_threadContext.core->board), &data, &size);
+		break;
+#endif
+	default:
+		break;
+	}
+	if (!ok || !data || !size) {
+		return QByteArray();
+	}
+	return QByteArray(static_cast<const char*>(data), static_cast<int>(size));
+}
+
+bool CoreController::applyPatchFilesInternal(enum mPatchChainFormat format, const QStringList& paths, QString* error) {
+	if (!supportsSoftPatches()) {
+		if (error) {
+			*error = tr("Soft patches are only supported for GBA, GB, and GBC ROMs");
+		}
+		return false;
+	}
+	if (!paths.isEmpty() && format != mPATCH_CHAIN_IPS && format != mPATCH_CHAIN_UPS && format != mPATCH_CHAIN_BPS) {
+		if (error) {
+			*error = tr("Invalid patch format");
+		}
+		return false;
+	}
+	QList<QByteArray> payloads;
+	QVector<struct mPatchChainInput> inputs;
+	for (const QString& path : paths) {
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly)) {
+			if (error) {
+				*error = tr("Could not open patch file: %1").arg(path);
+			}
+			return false;
+		}
+		payloads.append(file.readAll());
+	}
+	for (const QByteArray& payload : payloads) {
+		struct mPatchChainInput input = { payload.constData(), static_cast<size_t>(payload.size()) };
+		inputs.append(input);
+	}
+	struct mPatchChainResult result = {};
+	result.failedIndex = static_cast<size_t>(-1);
+	bool ok = false;
+	switch (platform()) {
+#ifdef M_CORE_GBA
+	case mPLATFORM_GBA:
+		ok = GBAPatchApplyChain(static_cast<GBA*>(m_threadContext.core->board), format, inputs.constData(), inputs.size(), &result);
+		break;
+#endif
+#ifdef M_CORE_GB
+	case mPLATFORM_GB:
+		ok = GBPatchApplyChain(static_cast<GB*>(m_threadContext.core->board), format, inputs.constData(), inputs.size(), &result);
+		break;
+#endif
+	default:
+		break;
+	}
+	if (!ok) {
+		if (error) {
+			QString detail = QString::fromLatin1(mPatchChainErrorName(result.error));
+			if (result.failedIndex != static_cast<size_t>(-1) && result.failedIndex < static_cast<size_t>(paths.size())) {
+				*error = tr("Step %1 (%2): %3").arg(static_cast<int>(result.failedIndex) + 1).arg(QFileInfo(paths[static_cast<int>(result.failedIndex)]).fileName(), detail);
+			} else {
+				*error = detail;
+			}
+		}
+		mPatchChainResultDeinit(&result);
+		return false;
+	}
+	m_patched = !paths.isEmpty() || format != mPATCH_CHAIN_NONE;
+	updateROMInfo();
+	return true;
+}
+
+void CoreController::resetAfterPatchChange() {
+	if (!mCoreThreadHasStarted(&m_threadContext)) {
+		return;
+	}
+	m_suppressStateAutoload = true;
+	reset();
+	mCoreThreadRewindClear(&m_threadContext);
+}
+
+bool CoreController::applyPatchFiles(enum mPatchChainFormat format, const QStringList& paths, QString* error) {
+	bool ok;
+	{
+		Interrupter interrupter(this);
+		ok = applyPatchFilesInternal(format, paths, error);
+	}
+	if (ok && hasStarted()) {
+		resetAfterPatchChange();
+	}
+	return ok;
+}
+
+bool CoreController::loadPatchListOnStart() {
+	if (!m_config || m_baseDirectory.isEmpty()) {
+		return false;
+	}
+	QString romName = QFileInfo(m_path).fileName();
+	QString listPath = PatchListStore::listPath(m_baseDirectory, romName, m_config);
+	if (QFileInfo::exists(listPath)) {
+		PatchListData data;
+		QString error;
+		if (!PatchListStore::read(listPath, &data, &error)) {
+			LOG(QT, ERROR) << tr("Could not load soft-patch list: %1").arg(error);
+			return true;
+		}
+		QByteArray original = patchOriginalRom();
+		QString sha1 = QString::fromLatin1(PatchListStore::sha1Hex(original));
+		if (original.isEmpty() || data.romSha1 != sha1 || data.romSize != original.size()) {
+			LOG(QT, ERROR) << tr("Soft-patch list %1 belongs to a different ROM").arg(listPath);
+			return true;
+		}
+		QStringList paths;
+		for (const PatchEntry& entry : data.patches) {
+			if (!entry.enabled) {
+				continue;
+			}
+			if (!entry.valid) {
+				LOG(QT, ERROR) << tr("Soft patch %1 is missing or has changed since the list was saved").arg(entry.path);
+				return true;
+			}
+			bool ok = false;
+			QByteArray payload = [&entry, &ok]() {
+				QFile file(entry.path);
+				ok = file.open(QIODevice::ReadOnly);
+				return ok ? file.readAll() : QByteArray();
+			}();
+			if (!ok || mPatchChainIdentify(payload.constData(), payload.size()) != data.format) {
+				LOG(QT, ERROR) << tr("Soft patch %1 does not match the list format").arg(entry.path);
+				return true;
+			}
+			paths.append(entry.path);
+		}
+		if (paths.isEmpty()) {
+			m_patched = true;
+			return true;
+		}
+		if (!applyPatchFilesInternal(data.format, paths, &error)) {
+			LOG(QT, ERROR) << tr("Could not apply saved soft patches: %1").arg(error);
+		} else {
+			m_suppressStateAutoload = true;
+		}
+		return true;
+	}
+
+	QString sourceDir = m_config->getOption("patchPath");
+	if (sourceDir.isEmpty()) {
+		sourceDir = m_baseDirectory;
+	} else if (QDir::isRelativePath(sourceDir)) {
+		sourceDir = QDir(ConfigController::configDir()).filePath(sourceDir);
+	}
+	QString stem = QFileInfo(romName).completeBaseName();
+	QDir dir(sourceDir);
+	const char* suffixes[] = { "bps", "ups", "ips" };
+	for (const char* suffix : suffixes) {
+		QString patchPath = dir.filePath(stem + QLatin1Char('.') + QLatin1String(suffix));
+		if (!QFileInfo::exists(patchPath)) {
+			continue;
+		}
+		QFile file(patchPath);
+		if (!file.open(QIODevice::ReadOnly)) {
+			return true;
+		}
+		QByteArray payload = file.readAll();
+		enum mPatchChainFormat format = mPatchChainIdentify(payload.constData(), payload.size());
+		QString error;
+		if (!applyPatchFilesInternal(format, QStringList(patchPath), &error)) {
+			LOG(QT, ERROR) << tr("Could not apply automatic soft patch: %1").arg(error);
+		} else {
+			m_suppressStateAutoload = true;
+		}
+		return true;
+	}
+	return false;
 }
 
 void CoreController::replaceGame(const QString& path) {
@@ -895,6 +1112,8 @@ void CoreController::replaceGame(const QString& path) {
 	} else {
 		mCoreLoadFile(m_threadContext.core, fname.toUtf8().constData());
 	}
+	m_patched = false;
+	m_suppressStateAutoload = false;
 	// TODO: Make sure updating the path is handled properly by everything that calls path() and baseDirectory()
 	updateROMInfo();
 }
