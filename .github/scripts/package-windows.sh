@@ -51,7 +51,7 @@ if [ "$arch" = "win64" ]; then
 		exit 1
 	fi
 else
-	if ! grep -Eq 'PE32 executable.*(Intel 80386|x86)' <<<"$description"; then
+	if ! grep -Eq 'PE32 executable.*(Intel 80386|Intel i386)' <<<"$description"; then
 		echo "Expected a 32-bit x86 executable" >&2
 		exit 1
 	fi
