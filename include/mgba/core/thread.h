@@ -129,6 +129,7 @@ void mCoreThreadClearCrashed(struct mCoreThread* threadContext);
 
 void mCoreThreadSetRewinding(struct mCoreThread* threadContext, bool);
 void mCoreThreadRewindParamsChanged(struct mCoreThread* threadContext);
+void mCoreThreadRewindClear(struct mCoreThread* threadContext);
 
 struct mCoreThread* mCoreThreadGet(void);
 
