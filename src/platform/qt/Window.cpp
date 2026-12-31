@@ -29,6 +29,7 @@
 #include "AudioProcessorDummy.h"
 #include "BattleChipView.h"
 #include "CheatsView.h"
+#include "PatchView.h"
 #include "ConfigController.h"
 #include "CoreController.h"
 #include "DebuggerConsole.h"
@@ -470,7 +471,10 @@ void Window::selectPatch() {
 	QString filename = GBAApp::app()->getOpenFileName(this, tr("Select patch"), tr("Patches (*.ips *.ups *.bps)"));
 	if (!filename.isEmpty()) {
 		if (m_controller) {
-			m_controller->loadPatch(filename);
+			PatchView* view = new PatchView(m_controller, m_config);
+			connect(m_controller.get(), &CoreController::stopping, view, &QWidget::close);
+			openView(view);
+			view->addPatchPaths(QStringList(filename));
 		} else {
 			m_pendingPatch = filename;
 		}
@@ -1820,6 +1824,15 @@ void Window::setupMenu(QMenuBar* menubar) {
 	}, "tools");
 
 	addGameAction(tr("&Cheats..."), "cheatsWindow", openControllerTView<CheatsView>(), "tools");
+	addGameAction(tr("Soft &Patches..."), "patchWindow", [this]() {
+		if (!m_controller || !m_controller->supportsSoftPatches()) {
+			QMessageBox::warning(this, tr("Soft Patches"), tr("Soft patches are only supported for GBA, GB, and GBC ROMs."));
+			return;
+		}
+		PatchView* view = new PatchView(m_controller, m_config);
+		connect(m_controller.get(), &CoreController::stopping, view, &QWidget::close);
+		openView(view);
+	}, "tools");
 #ifdef ENABLE_SCRIPTING
 	m_actions.addAction(tr("Scripting..."), "scripting", this, &Window::scriptingOpen, "tools");
 #endif
