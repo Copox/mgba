@@ -14,6 +14,7 @@
 #include "PatchListStore.h"
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -689,7 +690,8 @@ bool CoreController::confirmPatchStateLoad(enum mPatchStateCompatibility compati
 			"Compatibility cannot be confirmed. Loading it may crash or behave incorrectly.\n\n"
 			"Load anyway?");
 	}
-	return QMessageBox::question(this, tr("Soft-patch mismatch"), message,
+	QWidget* parent = QApplication::activeWindow();
+	return QMessageBox::question(parent, tr("Soft-patch mismatch"), message,
 		QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
 }
 
