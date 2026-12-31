@@ -7,6 +7,7 @@
 
 #include <mgba-util/crc32.h>
 #include <mgba-util/patch.h>
+#include <mgba-util/sha1.h>
 #include <mgba-util/vfs.h>
 
 #include <stdlib.h>
@@ -108,6 +109,28 @@ const char* mPatchChainErrorName(enum mPatchChainError error) {
 		return "out of memory";
 	}
 	return "unknown error";
+}
+
+void mPatchChainDigest(enum mPatchChainFormat format, const struct mPatchChainInput* patches,
+	size_t patchCount, uint8_t digest[mPATCH_CHAIN_SHA1_SIZE]) {
+	struct SHA1Context context;
+	sha1Init(&context);
+	uint8_t prefix[4] = { 'M', 'P', 'C', '1' };
+	sha1Update(&context, prefix, sizeof(prefix));
+	uint32_t formatValue = (uint32_t) format;
+	uint32_t countValue = patchCount;
+	uint8_t encoded[8];
+	STORE_32LE(formatValue, 0, encoded);
+	STORE_32LE(countValue, 4, encoded);
+	sha1Update(&context, encoded, sizeof(encoded));
+	for (size_t i = 0; i < patchCount; ++i) {
+		uint64_t sizeValue = patches[i].size;
+		uint8_t sizeBytes[8];
+		STORE_64LE(sizeValue, 0, sizeBytes);
+		sha1Update(&context, sizeBytes, sizeof(sizeBytes));
+		sha1Update(&context, patches[i].data, patches[i].size);
+	}
+	sha1Finalize(digest, &context);
 }
 
 static uint16_t _read16(const uint8_t* data) {
