@@ -738,7 +738,7 @@ static bool _GBACorePatchIdentity(struct mCore* core, struct mPatchStateIdentity
 	if (!identity || !gba->memory.rom) {
 		return false;
 	}
-	const uint8_t* original = gba->memory.rom;
+	const void* original = gba->memory.rom;
 	size_t originalSize = gba->pristineRomSize;
 	if (gba->patchSession && gba->patchBase && gba->patchBaseSize) {
 		original = gba->patchBase;
