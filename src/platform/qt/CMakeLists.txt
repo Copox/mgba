@@ -156,6 +156,9 @@ set(SOURCE_FILES
 	ObjView.cpp
 	OpenGLBug.cpp
 	OverrideView.cpp
+	PatchListModel.cpp
+	PatchListStore.cpp
+	PatchView.cpp
 	PaletteView.cpp
 	PlacementControl.cpp
 	RegisterView.cpp
