@@ -16,6 +16,7 @@
 #include <mgba-util/memory.h>
 #include <mgba-util/math.h>
 #include <mgba-util/patch.h>
+#include <mgba-util/patch/chain.h>
 #include <mgba-util/string.h>
 #include <mgba-util/vfs.h>
 
@@ -75,6 +76,7 @@ static void GBIllegal(struct SM83Core* cpu);
 static void GBStop(struct SM83Core* cpu);
 
 static void _enableInterrupts(struct mTiming* timing, void* user, uint32_t cyclesLate);
+static void _GBPatchClear(struct GB* gb);
 
 void GBCreate(struct GB* gb) {
 	gb->d.id = GB_COMPONENT_MAGIC;
@@ -111,6 +113,12 @@ static void GBInit(void* cpu, struct mCPUComponent* component) {
 	gb->isPristine = false;
 	gb->pristineRomSize = 0;
 	gb->yankedRomSize = 0;
+	gb->patchSession = false;
+	gb->patchBase = NULL;
+	gb->patchBaseSize = 0;
+	gb->patchOriginal = NULL;
+	gb->patchOriginalSize = 0;
+	gb->patchOriginalMbc = GB_MBC_AUTODETECT;
 	gb->sramSize = 0;
 
 	memset(&gb->gbx, 0, sizeof(gb->gbx));
@@ -447,6 +455,7 @@ void GBSavedataUnmask(struct GB* gb) {
 
 void GBUnloadROM(struct GB* gb) {
 	// TODO: Share with GBAUnloadROM
+	_GBPatchClear(gb);
 	off_t romBase = gb->memory.romBase - gb->memory.rom;
 	if (romBase >= 0 && ((size_t) romBase < gb->memory.romSize || (size_t) romBase < gb->yankedRomSize)) {
 		gb->memory.romBase = NULL;
@@ -540,6 +549,123 @@ void GBApplyPatch(struct GB* gb, struct Patch* patch) {
 	}
 	gb->romCrc32 = doCrc32(gb->memory.rom, gb->memory.romSize);
 	gb->cpu->memory.setActiveRegion(gb->cpu, gb->cpu->pc);
+}
+
+static void _GBPatchClear(struct GB* gb) {
+	free(gb->patchBase);
+	free(gb->patchOriginal);
+	gb->patchBase = NULL;
+	gb->patchBaseSize = 0;
+	gb->patchOriginal = NULL;
+	gb->patchOriginalSize = 0;
+	gb->patchSession = false;
+}
+
+static bool _GBPatchEnsureSession(struct GB* gb) {
+	if (gb->patchSession) {
+		return true;
+	}
+	if (!gb->memory.rom || !gb->memory.romSize || !gb->pristineRomSize ||
+	    gb->pristineRomSize > gb->memory.romSize) {
+		return false;
+	}
+	void* base = malloc(gb->pristineRomSize);
+	void* original = malloc(gb->memory.romSize);
+	if (!base || !original) {
+		free(base);
+		free(original);
+		return false;
+	}
+	memcpy(base, gb->memory.rom, gb->pristineRomSize);
+	memcpy(original, gb->memory.rom, gb->memory.romSize);
+	gb->patchBase = base;
+	gb->patchBaseSize = gb->pristineRomSize;
+	gb->patchOriginal = original;
+	gb->patchOriginalSize = gb->memory.romSize;
+	gb->patchOriginalMbc = gb->memory.mbcType;
+	gb->patchSession = true;
+	return true;
+}
+
+bool GBPatchOriginalData(struct GB* gb, const void** data, size_t* size) {
+	if (!data || !size || !_GBPatchEnsureSession(gb)) {
+		return false;
+	}
+	*data = gb->patchBase;
+	*size = gb->patchBaseSize;
+	return true;
+}
+
+static bool _GBPatchInstall(struct GB* gb, const void* bytes, size_t size, uint32_t crc, bool restoreMbc) {
+	if (!bytes || !size || size > GB_SIZE_CART_MAX) {
+		return false;
+	}
+	void* newRom = anonymousMemoryMap(GB_SIZE_CART_MAX);
+	if (!newRom) {
+		return false;
+	}
+	memcpy(newRom, bytes, size);
+	if (gb->memory.rom && !gb->isPristine) {
+		mappedMemoryFree(gb->memory.rom, GB_SIZE_CART_MAX);
+	} else if (gb->memory.rom && gb->isPristine && gb->romVf) {
+#ifndef FIXED_ROM_BUFFER
+		gb->romVf->unmap(gb->romVf, gb->memory.rom, gb->pristineRomSize);
+#endif
+	}
+	gb->isPristine = false;
+	gb->yankedRomSize = 0;
+	gb->memory.rom = newRom;
+	gb->memory.romBase = NULL;
+	gb->memory.romSize = size;
+	gb->romCrc32 = crc;
+	if (restoreMbc) {
+		gb->memory.mbcType = gb->patchOriginalMbc;
+	} else if (gb->gbx.romSize) {
+		gb->memory.mbcType = gb->gbx.mbc;
+	} else {
+		gb->memory.mbcType = GB_MBC_AUTODETECT;
+	}
+	GBMBCReset(gb);
+	if (gb->cpu) {
+		if (!gb->memory.romBase) {
+			GBMBCSwitchBank0(gb, 0);
+		}
+		gb->cpu->memory.setActiveRegion(gb->cpu, gb->cpu->pc);
+	}
+	return true;
+}
+
+bool GBPatchRestore(struct GB* gb) {
+	if (!gb->patchSession) {
+		return true;
+	}
+	uint32_t crc = doCrc32(gb->patchOriginal, gb->patchOriginalSize);
+	return _GBPatchInstall(gb, gb->patchOriginal, gb->patchOriginalSize, crc, true);
+}
+
+bool GBPatchApplyChain(struct GB* gb, enum mPatchChainFormat format,
+	const struct mPatchChainInput* patches, size_t patchCount, struct mPatchChainResult* result) {
+	if (!result) {
+		return false;
+	}
+	if (!_GBPatchEnsureSession(gb)) {
+		result->error = mPATCH_CHAIN_INVALID_ARGUMENT;
+		return false;
+	}
+	if (!patchCount) {
+		return GBPatchRestore(gb);
+	}
+	if (!mPatchChainBuild(gb->patchBase, gb->patchBaseSize, format, patches, patchCount, GB_SIZE_CART_MAX, result)) {
+		return false;
+	}
+	uint32_t crc = doCrc32(result->image, result->size);
+	if (!_GBPatchInstall(gb, result->image, result->size, crc, false)) {
+		mPatchChainResultDeinit(result);
+		result->error = mPATCH_CHAIN_OUT_OF_MEMORY;
+		return false;
+	}
+	mPatchChainResultDeinit(result);
+	return true;
 }
 
 void GBDestroy(struct GB* gb) {
