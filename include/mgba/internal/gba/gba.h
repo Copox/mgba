@@ -108,6 +108,9 @@ struct GBA {
 	size_t patchOriginalSize;
 	size_t patchOriginalMask;
 	uint32_t patchOriginalCrc32;
+	uint32_t patchFormat;
+	uint32_t patchCount;
+	uint8_t patchChainSha1[mPATCH_CHAIN_SHA1_SIZE];
 
 	struct mAVStream* stream;
 	struct mKeyCallback* keyCallback;
