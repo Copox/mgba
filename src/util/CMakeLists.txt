@@ -26,6 +26,7 @@ set(SOURCE_FILES
 	image/png-io.c
 	interpolator.c
 	patch.c
+	patch-chain.c
 	patch-fast.c
 	patch-ips.c
 	patch-ups.c
