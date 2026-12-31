@@ -136,6 +136,9 @@ static void GBAInit(void* cpu, struct mCPUComponent* component) {
 	gba->patchOriginalSize = 0;
 	gba->patchOriginalMask = 0;
 	gba->patchOriginalCrc32 = 0;
+	gba->patchFormat = 0;
+	gba->patchCount = 0;
+	memset(gba->patchChainSha1, 0, sizeof(gba->patchChainSha1));
 
 	mTimingInit(&gba->timing, &gba->cpu->cycles, &gba->cpu->nextEvent);
 
@@ -154,6 +157,9 @@ static void _GBAPatchClear(struct GBA* gba) {
 	gba->patchOriginalSize = 0;
 	gba->patchOriginalMask = 0;
 	gba->patchOriginalCrc32 = 0;
+	gba->patchFormat = 0;
+	gba->patchCount = 0;
+	memset(gba->patchChainSha1, 0, sizeof(gba->patchChainSha1));
 	gba->patchSession = false;
 }
 
@@ -679,7 +685,13 @@ bool GBAPatchApplyChain(struct GBA* gba, enum mPatchChainFormat format,
 		return false;
 	}
 	if (!patchCount) {
-		return GBAPatchRestore(gba);
+		if (!GBAPatchRestore(gba)) {
+			return false;
+		}
+		gba->patchFormat = 0;
+		gba->patchCount = 0;
+		memset(gba->patchChainSha1, 0, sizeof(gba->patchChainSha1));
+		return true;
 	}
 	if (!mPatchChainBuild(gba->patchBase, gba->patchBaseSize, format, patches, patchCount, GBA_SIZE_ROM0, result)) {
 		return false;
@@ -691,6 +703,11 @@ bool GBAPatchApplyChain(struct GBA* gba, enum mPatchChainFormat format,
 		result->error = mPATCH_CHAIN_OUT_OF_MEMORY;
 		return false;
 	}
+	uint8_t chainSha1[mPATCH_CHAIN_SHA1_SIZE];
+	mPatchChainDigest(format, patches, patchCount, chainSha1);
+	gba->patchFormat = format;
+	gba->patchCount = patchCount;
+	memcpy(gba->patchChainSha1, chainSha1, sizeof(chainSha1));
 	mPatchChainResultDeinit(result);
 	return true;
 }
