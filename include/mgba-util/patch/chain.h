@@ -43,9 +43,15 @@ struct mPatchChainResult {
 	size_t size;
 };
 
+enum {
+	mPATCH_CHAIN_SHA1_SIZE = 20
+};
+
 enum mPatchChainFormat mPatchChainIdentify(const void* data, size_t size);
 const char* mPatchChainFormatName(enum mPatchChainFormat format);
 enum mPatchChainFormat mPatchChainFormatFromName(const char* name);
+void mPatchChainDigest(enum mPatchChainFormat format, const struct mPatchChainInput* patches,
+	size_t patchCount, uint8_t digest[mPATCH_CHAIN_SHA1_SIZE]);
 
 /*
  * Build a complete ROM image without touching emulator state.
