@@ -32,6 +32,68 @@ struct mStateExtdataHeader {
 	int64_t offset;
 };
 
+enum {
+	PATCH_STATE_MAGIC_SIZE = 4,
+	PATCH_STATE_PAYLOAD_SIZE = 88
+};
+
+static const uint8_t _PATCH_STATE_MAGIC[PATCH_STATE_MAGIC_SIZE] = { 'M', 'P', 'S', '1' };
+
+static void _encodePatchIdentity(const struct mPatchStateIdentity* identity, uint8_t* data) {
+	memset(data, 0, PATCH_STATE_PAYLOAD_SIZE);
+	memcpy(data, _PATCH_STATE_MAGIC, PATCH_STATE_MAGIC_SIZE);
+	memcpy(data + 4, identity->originalSha1, sizeof(identity->originalSha1));
+	memcpy(data + 24, identity->finalSha1, sizeof(identity->finalSha1));
+	memcpy(data + 44, identity->chainSha1, sizeof(identity->chainSha1));
+	uint32_t value = identity->format;
+	STORE_32LE(value, 64, data);
+	value = identity->patchCount;
+	STORE_32LE(value, 68, data);
+	uint64_t size = identity->originalSize;
+	STORE_64LE(size, 72, data);
+	size = identity->finalSize;
+	STORE_64LE(size, 80, data);
+}
+
+static bool _decodePatchIdentity(const void* payload, size_t size, struct mPatchStateIdentity* identity) {
+	if (!payload || size != PATCH_STATE_PAYLOAD_SIZE) {
+		return false;
+	}
+	const uint8_t* data = payload;
+	if (memcmp(data, _PATCH_STATE_MAGIC, PATCH_STATE_MAGIC_SIZE) != 0) {
+		return false;
+	}
+	memset(identity, 0, sizeof(*identity));
+	memcpy(identity->originalSha1, data + 4, sizeof(identity->originalSha1));
+	memcpy(identity->finalSha1, data + 24, sizeof(identity->finalSha1));
+	memcpy(identity->chainSha1, data + 44, sizeof(identity->chainSha1));
+	LOAD_32LE(identity->format, 64, data);
+	LOAD_32LE(identity->patchCount, 68, data);
+	LOAD_64LE(identity->originalSize, 72, data);
+	LOAD_64LE(identity->finalSize, 80, data);
+	return true;
+}
+
+static bool _patchIdentitiesMatch(const struct mPatchStateIdentity* saved, const struct mPatchStateIdentity* current) {
+	return saved->originalSize == current->originalSize &&
+		saved->finalSize == current->finalSize &&
+		memcmp(saved->originalSha1, current->originalSha1, sizeof(saved->originalSha1)) == 0 &&
+		memcmp(saved->finalSha1, current->finalSha1, sizeof(saved->finalSha1)) == 0;
+}
+
+static enum mPatchStateCompatibility _checkPatchExtdata(const struct mPatchStateIdentity* current,
+	const struct mStateExtdata* extdata, struct mPatchStateIdentity* saved) {
+	if (!current) {
+		return mPATCH_STATE_UNKNOWN;
+	}
+	struct mStateExtdataItem item;
+	if (!mStateExtdataGet(extdata, EXTDATA_PATCHES, &item) || !item.data ||
+	    !_decodePatchIdentity(item.data, item.size, saved)) {
+		return mPATCH_STATE_LEGACY;
+	}
+	return _patchIdentitiesMatch(saved, current) ? mPATCH_STATE_MATCH : mPATCH_STATE_DIFFERENT;
+}
+
 void mStateExtdataInit(struct mStateExtdata* extdata) {
 	memset(extdata->data, 0, sizeof(extdata->data));
 }
@@ -461,6 +523,21 @@ bool mCoreSaveStateNamed(struct mCore* core, struct VFile* vf, int flags) {
 			mStateExtdataPut(&extdata, EXTDATA_RTC, &item);
 		}
 	}
+	if (flags & SAVESTATE_PATCHES) {
+		struct mPatchStateIdentity identity;
+		if (core->patchIdentity && core->patchIdentity(core, &identity)) {
+			uint8_t* payload = malloc(PATCH_STATE_PAYLOAD_SIZE);
+			if (payload) {
+				_encodePatchIdentity(&identity, payload);
+				struct mStateExtdataItem item = {
+					.size = PATCH_STATE_PAYLOAD_SIZE,
+					.data = payload,
+					.clean = free
+				};
+				mStateExtdataPut(&extdata, EXTDATA_PATCHES, &item);
+			}
+		}
+	}
 #ifdef USE_PNG
 	size_t stride;
 	const void* pixels = NULL;
@@ -542,6 +619,25 @@ bool mCoreLoadStateNamed(struct mCore* core, struct VFile* vf, int flags) {
 	if (!state) {
 		return false;
 	}
+	if (flags & SAVESTATE_PATCHES) {
+		struct mPatchStateIdentity current;
+		struct mPatchStateIdentity saved;
+		bool haveCurrent = core->patchIdentity && core->patchIdentity(core, &current);
+		enum mPatchStateCompatibility compatibility = mPATCH_STATE_UNKNOWN;
+		if (haveCurrent) {
+			compatibility = _checkPatchExtdata(&current, &extdata, &saved);
+		}
+		bool compatible = compatibility == mPATCH_STATE_MATCH;
+		if (compatibility == mPATCH_STATE_LEGACY && haveCurrent && current.patchCount == 0) {
+			compatible = true;
+		}
+		if (haveCurrent && !compatible) {
+			mappedMemoryFree(state, core->stateSize(core));
+			mStateExtdataDeinit(&extdata);
+			mLOG(SAVESTATE, WARN, "Savestate soft-patch identity is missing or does not match the current ROM");
+			return false;
+		}
+	}
 	bool success = core->loadState(core, state);
 	mappedMemoryFree(state, core->stateSize(core));
 
@@ -589,3 +685,38 @@ bool mCoreLoadStateNamed(struct mCore* core, struct VFile* vf, int flags) {
 	return success;
 }
 
+bool mCoreGetPatchIdentity(struct mCore* core, struct mPatchStateIdentity* identity) {
+	if (!core || !core->patchIdentity || !identity) {
+		return false;
+	}
+	return core->patchIdentity(core, identity);
+}
+
+enum mPatchStateCompatibility mCoreCheckPatchState(struct mCore* core, struct VFile* vf,
+	struct mPatchStateIdentity* saved, struct mPatchStateIdentity* currentOut) {
+	if (!core || !vf) {
+		return mPATCH_STATE_UNKNOWN;
+	}
+	struct mPatchStateIdentity current;
+	if (!core->patchIdentity || !core->patchIdentity(core, &current)) {
+		return mPATCH_STATE_UNKNOWN;
+	}
+	if (currentOut) {
+		*currentOut = current;
+	}
+	struct mStateExtdata extdata;
+	mStateExtdataInit(&extdata);
+	off_t position = vf->seek(vf, 0, SEEK_CUR);
+	bool extracted = mCoreExtractExtdata(core, vf, &extdata);
+	vf->seek(vf, position, SEEK_SET);
+	enum mPatchStateCompatibility result = mPATCH_STATE_LEGACY;
+	if (extracted) {
+		struct mPatchStateIdentity savedIdentity;
+		result = _checkPatchExtdata(&current, &extdata, &savedIdentity);
+		if (result != mPATCH_STATE_LEGACY && saved) {
+			*saved = savedIdentity;
+		}
+	}
+	mStateExtdataDeinit(&extdata);
+	return result;
+}
