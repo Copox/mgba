@@ -33,6 +33,7 @@ struct mCoreConfig;
 struct mCoreSync;
 struct mDebuggerSymbols;
 struct mStateExtdata;
+struct mPatchStateIdentity;
 struct mVideoLogContext;
 struct mCore {
 	void* cpu;
@@ -97,6 +98,7 @@ struct mCore {
 	bool (*selectBIOS)(struct mCore*, int biosID);
 
 	bool (*loadPatch)(struct mCore*, struct VFile* vf);
+	bool (*patchIdentity)(struct mCore*, struct mPatchStateIdentity* identity);
 
 	void (*reset)(struct mCore*);
 	void (*runFrame)(struct mCore*);
