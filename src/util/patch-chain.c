@@ -275,6 +275,7 @@ bool mPatchChainBuild(const void* base, size_t baseSize, enum mPatchChainFormat 
 		result->error = mPATCH_CHAIN_OUT_OF_MEMORY;
 		return false;
 	}
+	const uint8_t* baseBytes = base;
 	memcpy(image, base, baseSize);
 	size_t imageSize = baseSize;
 
@@ -315,7 +316,7 @@ bool mPatchChainBuild(const void* base, size_t baseSize, enum mPatchChainFormat 
 			}
 		}
 		for (size_t j = 0; j < targetSize; ++j) {
-			if (j >= baseSize || target[j] != base[j]) {
+			if (j >= baseSize || target[j] != baseBytes[j]) {
 				image[j] = target[j];
 			}
 		}
