@@ -733,6 +733,33 @@ static void _GBACoreChecksum(const struct mCore* core, void* data, enum mCoreChe
 	return;
 }
 
+static bool _GBACorePatchIdentity(struct mCore* core, struct mPatchStateIdentity* identity) {
+	struct GBA* gba = core->board;
+	if (!identity || !gba->memory.rom) {
+		return false;
+	}
+	const uint8_t* original = gba->memory.rom;
+	size_t originalSize = gba->pristineRomSize;
+	if (gba->patchSession && gba->patchBase && gba->patchBaseSize) {
+		original = gba->patchBase;
+		originalSize = gba->patchBaseSize;
+	}
+	if (!original || !originalSize || originalSize > gba->memory.romSize) {
+		return false;
+	}
+	memset(identity, 0, sizeof(*identity));
+	sha1Buffer(original, originalSize, identity->originalSha1);
+	sha1Buffer(gba->memory.rom, gba->memory.romSize, identity->finalSha1);
+	identity->originalSize = originalSize;
+	identity->finalSize = gba->memory.romSize;
+	if (gba->patchSession) {
+		identity->format = gba->patchFormat;
+		identity->patchCount = gba->patchCount;
+		memcpy(identity->chainSha1, gba->patchChainSha1, sizeof(identity->chainSha1));
+	}
+	return true;
+}
+
 static void _GBACoreReset(struct mCore* core) {
 	struct GBACore* gbacore = (struct GBACore*) core;
 	struct GBA* gba = (struct GBA*) core->board;
@@ -1675,6 +1702,7 @@ struct mCore* GBACoreCreate(void) {
 	core->loadSave = _GBACoreLoadSave;
 	core->loadTemporarySave = _GBACoreLoadTemporarySave;
 	core->loadPatch = _GBACoreLoadPatch;
+	core->patchIdentity = _GBACorePatchIdentity;
 	core->unloadROM = _GBACoreUnloadROM;
 	core->romSize = _GBACoreROMSize;
 	core->checksum = _GBACoreChecksum;
