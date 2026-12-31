@@ -22,6 +22,7 @@
 #include <mgba/core/interface.h>
 #include <mgba/core/thread.h>
 #include <mgba/core/cache-set.h>
+#include <mgba/core/serialize.h>
 #include <mgba-util/patch/chain.h>
 
 #ifdef M_CORE_GB
@@ -260,6 +261,8 @@ private:
 	bool loadPatchListOnStart();
 	bool applyPatchFilesInternal(enum mPatchChainFormat format, const QStringList& paths, QString* error);
 	void resetAfterPatchChange();
+	bool confirmPatchStateLoad(enum mPatchStateCompatibility compatibility,
+		const struct mPatchStateIdentity& saved, const struct mPatchStateIdentity& current);
 
 	mCoreThread m_threadContext{};
 	struct CoreLogger : public mLogger {
@@ -274,6 +277,9 @@ private:
 
 	bool m_patched = false;
 	bool m_suppressStateAutoload = false;
+	bool m_patchAutoload = true;
+	bool m_loadStatePatches = true;
+	bool m_saveStatePatches = true;
 	bool m_preload = true;
 	bool m_saveBlocked = false;
 
