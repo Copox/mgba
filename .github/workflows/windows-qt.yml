@@ -1,0 +1,53 @@
+name: Build Windows Qt
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: win64
+            build_dir: build-win64
+            # mgba/windows:w64, pinned to the official image digest.
+            image: mgba/windows@sha256:4d1bff4afc59efb920097fc27d2b0bce425a687374b4fdc24625e51df41299e9
+          - arch: win32
+            build_dir: build-win32
+            # mgba/windows:w32, pinned to the official image digest.
+            image: mgba/windows@sha256:a611401eca54e1978b849f6d9370e3eac43bc1c5e7392b5c8d4a175af4bed1ea
+    steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+
+      - name: Build with the official mGBA Windows toolchain
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e CCACHE_DISABLE=1 \
+            -v "$GITHUB_WORKSPACE:/home/mgba/src" \
+            "$IMAGE"
+
+      - name: Assemble static portable package
+        env:
+          BUILD_DIR: ${{ matrix.build_dir }}
+          ARCH: ${{ matrix.arch }}
+        run: bash .github/scripts/package-windows.sh "$BUILD_DIR" "$ARCH"
+
+      - name: Upload downloadable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mgba-${{ matrix.arch }}
+          path: package
+          if-no-files-found: error
+          retention-days: 30
