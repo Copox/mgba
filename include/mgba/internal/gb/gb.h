@@ -14,6 +14,7 @@ CXX_GUARD_START
 #include <mgba/core/interface.h>
 #include <mgba/core/log.h>
 #include <mgba/core/timing.h>
+#include <mgba-util/patch/chain.h>
 
 #include <mgba/internal/gb/audio.h>
 #include <mgba/internal/gb/memory.h>
@@ -113,6 +114,12 @@ struct GB {
 	struct VFile* biosVf;
 	struct VFile* sramVf;
 	struct VFile* sramRealVf;
+	bool patchSession;
+	void* patchBase;
+	size_t patchBaseSize;
+	void* patchOriginal;
+	size_t patchOriginalSize;
+	enum GBMemoryBankControllerType patchOriginalMbc;
 	uint32_t sramSize;
 	int sramDirty;
 	uint32_t sramDirtAge;
@@ -189,6 +196,10 @@ void GBSavedataUnmask(struct GB* gb);
 
 struct Patch;
 void GBApplyPatch(struct GB* gb, struct Patch* patch);
+bool GBPatchApplyChain(struct GB* gb, enum mPatchChainFormat format,
+	const struct mPatchChainInput* patches, size_t patchCount, struct mPatchChainResult* result);
+bool GBPatchRestore(struct GB* gb);
+bool GBPatchOriginalData(struct GB* gb, const void** data, size_t* size);
 
 void GBGetGameInfo(const struct GB* gba, struct mGameInfo* info);
 
