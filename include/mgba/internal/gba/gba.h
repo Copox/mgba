@@ -12,6 +12,7 @@ CXX_GUARD_START
 
 #include <mgba/core/log.h>
 #include <mgba/core/timing.h>
+#include <mgba-util/patch/chain.h>
 
 #include <mgba/internal/gba/memory.h>
 #include <mgba/internal/gba/video.h>
@@ -100,6 +101,14 @@ struct GBA {
 	struct VFile* biosVf;
 	struct VFile* mbVf;
 
+	bool patchSession;
+	void* patchBase;
+	size_t patchBaseSize;
+	void* patchOriginal;
+	size_t patchOriginalSize;
+	size_t patchOriginalMask;
+	uint32_t patchOriginalCrc32;
+
 	struct mAVStream* stream;
 	struct mKeyCallback* keyCallback;
 	struct mCoreCallbacksList coreCallbacks;
@@ -178,6 +187,10 @@ void GBAYankROM(struct GBA* gba);
 void GBAUnloadROM(struct GBA* gba);
 void GBALoadBIOS(struct GBA* gba, struct VFile* vf);
 void GBAApplyPatch(struct GBA* gba, struct Patch* patch);
+bool GBAPatchApplyChain(struct GBA* gba, enum mPatchChainFormat format,
+	const struct mPatchChainInput* patches, size_t patchCount, struct mPatchChainResult* result);
+bool GBAPatchRestore(struct GBA* gba);
+bool GBAPatchOriginalData(struct GBA* gba, const void** data, size_t* size);
 
 bool GBALoadMB(struct GBA* gba, struct VFile* vf);
 void GBAUnloadMB(struct GBA* gba);
