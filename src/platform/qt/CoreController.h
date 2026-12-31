@@ -11,6 +11,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QSize>
+#include <QStringList>
 
 #include "VFileDevice.h"
 
@@ -21,6 +22,7 @@
 #include <mgba/core/interface.h>
 #include <mgba/core/thread.h>
 #include <mgba/core/cache-set.h>
+#include <mgba-util/patch/chain.h>
 
 #ifdef M_CORE_GB
 #include <mgba/internal/gb/sio/printer.h>
@@ -172,6 +174,9 @@ public slots:
 	void loadSave(const QString&, bool temporary);
 	void loadSave(VFile*, bool temporary, const QString& path = {});
 	void loadPatch(const QString&);
+	bool supportsSoftPatches() const;
+	QByteArray patchOriginalRom() const;
+	bool applyPatchFiles(enum mPatchChainFormat format, const QStringList& paths, QString* error = nullptr);
 	void scanCard(const QString&);
 	void scanCards(const QStringList&);
 	void replaceGame(const QString&);
@@ -252,6 +257,9 @@ private:
 	void updateFastForward(bool isChange);
 
 	void updateROMInfo();
+	bool loadPatchListOnStart();
+	bool applyPatchFilesInternal(enum mPatchChainFormat format, const QStringList& paths, QString* error);
+	void resetAfterPatchChange();
 
 	mCoreThread m_threadContext{};
 	struct CoreLogger : public mLogger {
@@ -262,8 +270,10 @@ private:
 	QString m_path;
 	QString m_baseDirectory;
 	QString m_savePath;
+	ConfigController* m_config = nullptr;
 
 	bool m_patched = false;
+	bool m_suppressStateAutoload = false;
 	bool m_preload = true;
 	bool m_saveBlocked = false;
 
