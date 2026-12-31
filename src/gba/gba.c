@@ -15,6 +15,7 @@
 #include <mgba/internal/gba/overrides.h>
 
 #include <mgba-util/patch.h>
+#include <mgba-util/patch/chain.h>
 #include <mgba-util/crc32.h>
 #include <mgba-util/math.h>
 #include <mgba-util/memory.h>
@@ -128,6 +129,13 @@ static void GBAInit(void* cpu, struct mCPUComponent* component) {
 	gba->isPristine = false;
 	gba->pristineRomSize = 0;
 	gba->yankedRomSize = 0;
+	gba->patchSession = false;
+	gba->patchBase = NULL;
+	gba->patchBaseSize = 0;
+	gba->patchOriginal = NULL;
+	gba->patchOriginalSize = 0;
+	gba->patchOriginalMask = 0;
+	gba->patchOriginalCrc32 = 0;
 
 	mTimingInit(&gba->timing, &gba->cpu->cycles, &gba->cpu->nextEvent);
 
@@ -137,7 +145,20 @@ static void GBAInit(void* cpu, struct mCPUComponent* component) {
 	gba->irqEvent.priority = 0;
 }
 
+static void _GBAPatchClear(struct GBA* gba) {
+	free(gba->patchBase);
+	free(gba->patchOriginal);
+	gba->patchBase = NULL;
+	gba->patchBaseSize = 0;
+	gba->patchOriginal = NULL;
+	gba->patchOriginalSize = 0;
+	gba->patchOriginalMask = 0;
+	gba->patchOriginalCrc32 = 0;
+	gba->patchSession = false;
+}
+
 void GBAUnloadROM(struct GBA* gba) {
+	_GBAPatchClear(gba);
 	GBAMemoryClearAGBPrint(gba);
 	if (gba->memory.unl.type) {
 		GBAUnlCartUnload(gba);
@@ -576,6 +597,102 @@ void GBAApplyPatch(struct GBA* gba, struct Patch* patch) {
 	gba->memory.romSize = patchedSize;
 	gba->memory.romMask = toPow2(patchedSize) - 1;
 	gba->romCrc32 = doCrc32(gba->memory.rom, gba->memory.romSize);
+}
+
+static bool _GBAPatchEnsureSession(struct GBA* gba) {
+	if (gba->patchSession) {
+		return true;
+	}
+	if (!gba->memory.rom || !gba->memory.romSize || !gba->pristineRomSize ||
+	    gba->pristineRomSize > gba->memory.romSize) {
+		return false;
+	}
+	void* base = malloc(gba->pristineRomSize);
+	void* original = malloc(gba->memory.romSize);
+	if (!base || !original) {
+		free(base);
+		free(original);
+		return false;
+	}
+	memcpy(base, gba->memory.rom, gba->pristineRomSize);
+	memcpy(original, gba->memory.rom, gba->memory.romSize);
+	gba->patchBase = base;
+	gba->patchBaseSize = gba->pristineRomSize;
+	gba->patchOriginal = original;
+	gba->patchOriginalSize = gba->memory.romSize;
+	gba->patchOriginalMask = gba->memory.romMask;
+	gba->patchOriginalCrc32 = gba->romCrc32;
+	gba->patchSession = true;
+	return true;
+}
+
+bool GBAPatchOriginalData(struct GBA* gba, const void** data, size_t* size) {
+	if (!data || !size || !_GBAPatchEnsureSession(gba)) {
+		return false;
+	}
+	*data = gba->patchBase;
+	*size = gba->patchBaseSize;
+	return true;
+}
+
+static bool _GBAPatchInstall(struct GBA* gba, const void* bytes, size_t size, size_t mask, uint32_t crc) {
+	if (!bytes || !size || size > GBA_SIZE_ROM0) {
+		return false;
+	}
+	void* newRom = anonymousMemoryMap(GBA_SIZE_ROM0);
+	if (!newRom) {
+		return false;
+	}
+	memcpy(newRom, bytes, size);
+	if (gba->memory.rom) {
+#ifndef FIXED_ROM_BUFFER
+		if (!gba->isPristine) {
+			mappedMemoryFree(gba->memory.rom, GBA_SIZE_ROM0);
+		} else if (gba->romVf) {
+			gba->romVf->unmap(gba->romVf, gba->memory.rom, gba->pristineRomSize);
+		}
+#endif
+	}
+	gba->isPristine = false;
+	gba->memory.rom = newRom;
+	gba->memory.hw.gpioBase = &((uint16_t*) newRom)[GPIO_REG_DATA >> 1];
+	gba->memory.romSize = size;
+	gba->memory.romMask = mask;
+	gba->romCrc32 = crc;
+	return true;
+}
+
+bool GBAPatchRestore(struct GBA* gba) {
+	if (!gba->patchSession) {
+		return true;
+	}
+	return _GBAPatchInstall(gba, gba->patchOriginal, gba->patchOriginalSize, gba->patchOriginalMask, gba->patchOriginalCrc32);
+}
+
+bool GBAPatchApplyChain(struct GBA* gba, enum mPatchChainFormat format,
+	const struct mPatchChainInput* patches, size_t patchCount, struct mPatchChainResult* result) {
+	if (!result) {
+		return false;
+	}
+	if (!_GBAPatchEnsureSession(gba)) {
+		result->error = mPATCH_CHAIN_INVALID_ARGUMENT;
+		return false;
+	}
+	if (!patchCount) {
+		return GBAPatchRestore(gba);
+	}
+	if (!mPatchChainBuild(gba->patchBase, gba->patchBaseSize, format, patches, patchCount, GBA_SIZE_ROM0, result)) {
+		return false;
+	}
+	size_t mask = toPow2(result->size) - 1;
+	uint32_t crc = doCrc32(result->image, result->size);
+	if (!_GBAPatchInstall(gba, result->image, result->size, mask, crc)) {
+		mPatchChainResultDeinit(result);
+		result->error = mPATCH_CHAIN_OUT_OF_MEMORY;
+		return false;
+	}
+	mPatchChainResultDeinit(result);
+	return true;
 }
 
 void GBARaiseIRQ(struct GBA* gba, enum GBAIRQ irq, uint32_t cyclesLate) {
