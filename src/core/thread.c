@@ -699,6 +699,23 @@ void mCoreThreadRewindParamsChanged(struct mCoreThread* threadContext) {
 	}
 }
 
+void mCoreThreadRewindClear(struct mCoreThread* threadContext) {
+	if (!threadContext || !threadContext->impl) {
+		return;
+	}
+	struct mCore* core = threadContext->core;
+	MutexLock(&threadContext->impl->stateMutex);
+	threadContext->impl->rewinding = false;
+	_cancelRequest(threadContext->impl, mTHREAD_REQ_REWIND_EMPTY);
+	if (threadContext->impl->rewind.currentState) {
+		mCoreRewindContextDeinit(&threadContext->impl->rewind);
+	}
+	if (core->opts.rewindEnable && core->opts.rewindBufferCapacity > 0) {
+		mCoreRewindContextInit(&threadContext->impl->rewind, core->opts.rewindBufferCapacity, true);
+	}
+	MutexUnlock(&threadContext->impl->stateMutex);
+}
+
 void mCoreThreadWaitFromThread(struct mCoreThread* threadContext) {
 	MutexLock(&threadContext->impl->stateMutex);
 	_sendRequest(threadContext->impl, mTHREAD_REQ_WAIT);
