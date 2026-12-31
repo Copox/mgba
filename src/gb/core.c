@@ -6,6 +6,7 @@
 #include <mgba/gb/core.h>
 
 #include <mgba/core/core.h>
+#include <mgba/core/serialize.h>
 #include <mgba/internal/debugger/symbols.h>
 #include <mgba/internal/gb/cheats.h>
 #include <mgba/internal/gb/debugger/cli.h>
@@ -563,6 +564,33 @@ static void _GBCoreChecksum(const struct mCore* core, void* data, enum mCoreChec
 		break;
 	}
 	return;
+}
+
+static bool _GBCorePatchIdentity(struct mCore* core, struct mPatchStateIdentity* identity) {
+	struct GB* gb = core->board;
+	if (!identity || !gb->memory.rom) {
+		return false;
+	}
+	const uint8_t* original = gb->memory.rom;
+	size_t originalSize = gb->pristineRomSize;
+	if (gb->patchSession && gb->patchBase && gb->patchBaseSize) {
+		original = gb->patchBase;
+		originalSize = gb->patchBaseSize;
+	}
+	if (!original || !originalSize || originalSize > gb->memory.romSize) {
+		return false;
+	}
+	memset(identity, 0, sizeof(*identity));
+	sha1Buffer(original, originalSize, identity->originalSha1);
+	sha1Buffer(gb->memory.rom, gb->memory.romSize, identity->finalSha1);
+	identity->originalSize = originalSize;
+	identity->finalSize = gb->memory.romSize;
+	if (gb->patchSession) {
+		identity->format = gb->patchFormat;
+		identity->patchCount = gb->patchCount;
+		memcpy(identity->chainSha1, gb->patchChainSha1, sizeof(identity->chainSha1));
+	}
+	return true;
 }
 
 #if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
@@ -1419,6 +1447,7 @@ struct mCore* GBCoreCreate(void) {
 	core->loadSave = _GBCoreLoadSave;
 	core->loadTemporarySave = _GBCoreLoadTemporarySave;
 	core->loadPatch = _GBCoreLoadPatch;
+	core->patchIdentity = _GBCorePatchIdentity;
 	core->unloadROM = _GBCoreUnloadROM;
 	core->romSize = _GBCoreROMSize;
 	core->checksum = _GBCoreChecksum;
