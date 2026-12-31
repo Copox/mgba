@@ -147,6 +147,18 @@ SettingsView::SettingsView(ConfigController* controller, InputController* inputC
 	connect(m_ui.cheatsBrowse, &QAbstractButton::pressed, [this] () {
 		selectPath(m_ui.cheatsPath, m_ui.cheatsSameDir);
 	});
+
+	if (m_ui.patchListPath->text().isEmpty()) {
+		m_ui.patchListSameDir->setChecked(true);
+	}
+	connect(m_ui.patchListSameDir, &QAbstractButton::toggled, [this] (bool e) {
+		if (e) {
+			m_ui.patchListPath->clear();
+		}
+	});
+	connect(m_ui.patchListBrowse, &QAbstractButton::pressed, [this] () {
+		selectPath(m_ui.patchListPath, m_ui.patchListSameDir);
+	});
 	connect(m_ui.bgImageBrowse, &QAbstractButton::pressed, [this] () {
 		selectImage(m_ui.bgImage);
 	});
@@ -525,6 +537,7 @@ void SettingsView::updateConfig() {
 	saveSetting("screenshotPath", m_ui.screenshotPath);
 	saveSetting("patchPath", m_ui.patchPath);
 	saveSetting("cheatsPath", m_ui.cheatsPath);
+	saveSetting("patchListPath", m_ui.patchListPath);
 	saveSetting("libraryStyle", m_ui.libraryStyle->currentIndex());
 	saveSetting("showLibrary", m_ui.showLibrary);
 	saveSetting("preload", m_ui.preload);
@@ -749,6 +762,7 @@ void SettingsView::reloadConfig() {
 	loadSetting("screenshotPath", m_ui.screenshotPath);
 	loadSetting("patchPath", m_ui.patchPath);
 	loadSetting("cheatsPath", m_ui.cheatsPath);
+	loadSetting("patchListPath", m_ui.patchListPath);
 	loadSetting("showLibrary", m_ui.showLibrary);
 	loadSetting("preload", m_ui.preload, true);
 	loadSetting("showFps", m_ui.showFps, true);
